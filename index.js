@@ -59,10 +59,31 @@ function normalizeDate(raw) {
 }
 
 // ================= AMOUNT (SAFE) =================
+// function extractAmount(text) {
+//   if (typeof text !== "string") return null;
+//   // console.log(text);
+
+//   const match = text.match(/-?\d{1,3}(?:,\d{3})*\.\d{2}/);
+//   // const match = text.match(/,(\"?-?\d+(?:,\d{3})*\.\d{2}\"?)$/);
+
+//   if (!match) return null;
+
+//   const value = parseFloat(match[0].replace(/,/g, ""));
+//   if (isNaN(value) || value === 0) return null;
+//   // console.log(value);
+//   console.log(value);
+//   return value;
+// }
+
 function extractAmount(text) {
   if (typeof text !== "string") return null;
 
-  const match = text.match(/-?\d{1,3}(?:,\d{3})*\.\d{2}/);
+  // Take only the last 2 CSV fields (Original + Unpaid)
+  const tail = text.split(",").slice(-2).join(",");
+
+  // SAME regex
+  const match = tail.match(/-?\d{1,3}(?:,\d{3})*\.\d{2}/);
+
   if (!match) return null;
 
   const value = parseFloat(match[0].replace(/,/g, ""));
@@ -104,6 +125,8 @@ function parseCSV(csvText, filename) {
       break;
 
     const date = normalizeDate(line);
+    // console.log("line");
+    console.log(line);
     const amount = extractAmount(line);
 
     if (!date || !amount) continue;
@@ -159,8 +182,10 @@ function parseCSVWithColumns(csvText, filename) {
       break;
 
     const cells = line.split(",");
+    console.log(line);
 
     const date = normalizeDate(cells[dateIdx]);
+    // console.log(cells[debitIdx]);
     const amount = extractAmount(cells[debitIdx]);
 
     if (!date || !amount) continue;
@@ -198,7 +223,10 @@ app.post("/convert", async (req, res) => {
     await execAsync(cmd, { windowsHide: true });
 
     const csvText = fs.readFileSync(csvPath, "utf8");
+    // console.log(csvText);
     const data = parseCSVWithColumns(csvText, filename);
+
+    // console.log(data);
 
     const formattedData = data.map((row) => ({
       ...row,
