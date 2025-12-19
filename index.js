@@ -59,22 +59,6 @@ function normalizeDate(raw) {
 }
 
 // ================= AMOUNT (SAFE) =================
-// function extractAmount(text) {
-//   if (typeof text !== "string") return null;
-//   // console.log(text);
-
-//   const match = text.match(/-?\d{1,3}(?:,\d{3})*\.\d{2}/);
-//   // const match = text.match(/,(\"?-?\d+(?:,\d{3})*\.\d{2}\"?)$/);
-
-//   if (!match) return null;
-
-//   const value = parseFloat(match[0].replace(/,/g, ""));
-//   if (isNaN(value) || value === 0) return null;
-//   // console.log(value);
-//   console.log(value);
-//   return value;
-// }
-
 function extractAmount(text) {
   if (typeof text !== "string") return null;
 
@@ -90,6 +74,79 @@ function extractAmount(text) {
   if (isNaN(value) || value === 0) return null;
 
   return value;
+}
+
+// ================= REFERENCE EXTRACTION =================
+function extractReference(line) {
+  if (typeof line !== "string") return null;
+
+  // Split by comma and check each cell
+  const cells = line.split(",").map((c) => c.trim());
+
+  for (const cell of cells) {
+    // Skip empty cells
+    if (!cell) continue;
+
+    // Clean the cell first
+    let cleanCell = cell.replace(/^["']|["']$/g, "").trim();
+
+    // PRIORITY CHECK: If cell contains "date + space + number" pattern (e.g., "15-Aug-2025 2626108")
+    // Extract ONLY the number part
+    const dateWithRef = cleanCell.match(
+      /\d{1,2}[-\/](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[-\/]\d{4}\s+(\d+)/i
+    );
+    if (dateWithRef && dateWithRef[2]) {
+      const refNum = dateWithRef[2];
+      if (refNum.length >= 4) {
+        return refNum;
+      }
+    }
+
+    // Skip if it's a standalone date (both formats)
+    if (normalizeDate(cleanCell)) continue;
+
+    // Skip if it's an amount
+    if (/^-?\d{1,3}(?:,\d{3})*\.\d{2}$/.test(cleanCell)) continue;
+
+    // Skip if it contains month names but no number after (pure date)
+    if (
+      /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/i.test(cleanCell) &&
+      !/\s+\d+/.test(cleanCell)
+    )
+      continue;
+
+    // Skip date patterns without trailing numbers
+    if (/\d{2}[\/\-]\d{2}[\/\-]\d{4}$/.test(cleanCell)) continue;
+
+    // Skip common column headers and keywords
+    if (
+      /^(debit|credit|balance|total|date|amount|description|type|status|paid|unpaid|due|reference|ref)/i.test(
+        cleanCell
+      )
+    )
+      continue;
+
+    // Skip cells that are just small numbers (but not reference-like)
+    if (/^\d+$/.test(cleanCell) && cell.length < 4) continue;
+
+    // Look for reference-like patterns
+    // 1. Pure numeric codes that are longer (likely reference numbers)
+    const isLongNumber = /^\d{4,}$/.test(cleanCell);
+
+    // 2. Contains mix of letters and numbers (like INV12345, REF-123, etc.)
+    const hasLetters = /[A-Za-z]/.test(cleanCell);
+    const hasNumbers = /\d/.test(cleanCell);
+    const isAlphanumeric = hasLetters && hasNumbers;
+
+    if (isLongNumber || isAlphanumeric) {
+      // Additional validation: reasonable length
+      if (cleanCell.length > 0 && cleanCell.length < 50) {
+        return cleanCell;
+      }
+    }
+  }
+
+  return null;
 }
 
 // ================= SUPPLIER =================
@@ -125,14 +182,14 @@ function parseCSV(csvText, filename) {
       break;
 
     const date = normalizeDate(line);
-    // console.log("line");
     console.log(line);
     const amount = extractAmount(line);
+    const reference = extractReference(line);
 
     if (!date || !amount) continue;
     if (lower.includes("credit") && !lower.includes("balance")) continue;
 
-    data.push({ date, supplier, amount });
+    data.push({ date, supplier, amount, reference });
   }
 
   return data;
@@ -148,7 +205,8 @@ function parseCSVWithColumns(csvText, filename) {
 
   let header = -1,
     dateIdx = -1,
-    debitIdx = -1;
+    debitIdx = -1,
+    refIdx = -1;
 
   for (let i = 0; i < Math.min(lines.length, 40); i++) {
     const cells = lines[i].split(",").map((c) => c.toLowerCase());
@@ -159,6 +217,13 @@ function parseCSVWithColumns(csvText, filename) {
       header = i;
       dateIdx = cells.findIndex((c) => c.includes("date"));
       debitIdx = cells.findIndex((c) => c.includes("debit"));
+
+      // Look for reference column
+      refIdx = cells.findIndex(
+        (c) =>
+          c.includes("ref") || c.includes("reference") || c.includes("our ref")
+      );
+
       break;
     }
   }
@@ -185,13 +250,39 @@ function parseCSVWithColumns(csvText, filename) {
     console.log(line);
 
     const date = normalizeDate(cells[dateIdx]);
-    // console.log(cells[debitIdx]);
     const amount = extractAmount(cells[debitIdx]);
+
+    // Extract reference from specific column or fallback to line search
+    let reference = null;
+    if (refIdx !== -1 && cells[refIdx]) {
+      let refCell = cells[refIdx].replace(/^["']|["']$/g, "").trim();
+
+      // Check if this cell contains date+reference pattern (e.g., "15-Aug-2025 2626108")
+      const dateRefPattern = refCell.match(
+        /\d{1,2}[-\/](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[-\/]\d{4}\s+(\d+)/i
+      );
+      if (dateRefPattern && dateRefPattern[2]) {
+        reference = dateRefPattern[2];
+      } else if (
+        refCell &&
+        !/\d{1,2}[-\/](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[-\/]\d{4}/i.test(
+          refCell
+        )
+      ) {
+        // Use the cell value if it doesn't contain a date pattern
+        reference = refCell;
+      }
+    }
+
+    // Fallback to line search if no reference found from column
+    if (!reference) {
+      reference = extractReference(line);
+    }
 
     if (!date || !amount) continue;
     if (lower.includes("credit") && !lower.includes("balance")) continue;
 
-    data.push({ date, supplier, amount });
+    data.push({ date, supplier, amount, reference });
   }
 
   return data;
@@ -204,9 +295,7 @@ function formatDateDDMMYYYY(isoDate) {
 }
 
 // ================= ROUTE =================
-// ================= ROUTE =================
 app.post("/convert", async (req, res) => {
-  // Add async here
   if (!req.file) return res.status(400).json({ error: "No file uploaded" });
 
   const pdfPath = req.file.path;
@@ -219,14 +308,10 @@ app.post("/convert", async (req, res) => {
       "tabula/tabula.jar"
     )}" --pages all --guess --format CSV "${pdfPath}" > "${csvPath}"`;
 
-    // Use await instead of execSync
     await execAsync(cmd, { windowsHide: true });
 
     const csvText = fs.readFileSync(csvPath, "utf8");
-    // console.log(csvText);
     const data = parseCSVWithColumns(csvText, filename);
-
-    // console.log(data);
 
     const formattedData = data.map((row) => ({
       ...row,
